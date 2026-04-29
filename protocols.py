@@ -18,25 +18,6 @@ class Message:
     response_to: Optional[str] = None
     cycle: int = 0
 
-
-class MessageBus:
-    def __init__(self) -> None:
-        self._queues: Dict[str, List[Message]] = {}
-        self.history: List[Message] = []
-        self._contract_map: Dict[str, List[str]] = {
-            "analysis_signal": ["strategy"],
-            "sentiment_signal": ["strategy"],
-            "candidate_order": ["risk"],
-            "risk_decision": ["executor"],
-            "execution_report": ["trainer", "evaluator", "orchestrator"],
-            "eval_signal": ["trainer"],
-            "heartbeat": ["orchestrator"],
-        }
-
-    def register(self, agent_name: str) -> None:
-        self._queues.setdefault(agent_name, [])
-
-    def send(self, msg: Message) -> None:
         allowed = self._contract_map.get(msg.type)
         if allowed and msg.recipient not in allowed:
             raise ValueError(

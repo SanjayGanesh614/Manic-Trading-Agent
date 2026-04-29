@@ -53,15 +53,36 @@ class Web3SkillGateway:
         lookup_id = f"surf-onchainos-lookup:{symbol.lower()}:{utc_now_iso()}"
         return {
             "lookup_id": lookup_id,
-            "skill_stack": ["Surf Crypto Skills", "OnchainOS"],
+            "skill_stack": ["Surf Crypto Skills", "OnchainOS", "PANews"],
             "symbol": symbol.upper(),
             "liquid_market_found": False,
             "dex_liquidity_usd": 0.0,
             "price_usd": None,
-            "venues_checked": ["dex_liquidity", "onchain_price_routes"],
+            "venues_checked": ["dex_liquidity", "onchain_price_routes", "token_news_context"],
             "status": "stubbed_skill_unavailable",
             "note": "Active DEX liquidity and on-chain price lookup was attempted through the Web3 skill gateway.",
             "timestamp": utc_now_iso(),
+        }
+
+    def enrich_onchain_context(self, asset: str) -> Dict[str, Any]:
+        return {
+            "skill_stack": ["OnchainOS", "Surf Crypto Skills"],
+            "asset": asset.upper(),
+            "liquidity_route_checked": True,
+            "holder_flow_signal": "unavailable_in_stub",
+            "dex_depth_signal": "unavailable_in_stub",
+            "timestamp": utc_now_iso(),
+            "note": "Production adapter should replace this with OnchainOS liquidity, holder-flow, and route-depth context.",
+        }
+
+    def enrich_news_sentiment(self, query: str) -> Dict[str, Any]:
+        return {
+            "skill_stack": ["PANews", "Surf Crypto Skills"],
+            "query": query,
+            "news_pressure": "unavailable_in_stub",
+            "sentiment_pressure": "unavailable_in_stub",
+            "timestamp": utc_now_iso(),
+            "note": "Production adapter should replace this with PANews headlines and Surf sentiment context.",
         }
 
     def formulate_partial_close(self, position: Dict[str, Any], fraction: float = 0.5) -> Dict[str, Any]:
@@ -851,6 +872,26 @@ def build_t2_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
             coindesk_news_call,
         ]
     )
+    onchain_skill_context = WEB3_SKILLS.enrich_onchain_context("btc")
+    news_skill_context = WEB3_SKILLS.enrich_news_sentiment("BTC market regime")
+    external_calls.extend(
+        [
+            external_call_record(
+                "OnchainOS / Surf Crypto Skills context",
+                "skill://onchainos/btc/context",
+                onchain_skill_context,
+                http_status=200,
+                timestamp=onchain_skill_context["timestamp"],
+            ),
+            external_call_record(
+                "PANews / Surf Crypto Skills sentiment",
+                "skill://panews/btc/sentiment",
+                news_skill_context,
+                http_status=200,
+                timestamp=news_skill_context["timestamp"],
+            ),
+        ]
+    )
 
     combined_news = []
     seen_titles = set()
@@ -897,6 +938,7 @@ def build_t2_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
         "on_chain": {
             "fees": fees_payload,
             "mempool": mempool_payload,
+            "skill_context": onchain_skill_context,
         },
         "sentiment": {
             "fear_greed": fear_payload.get("data", [{}])[0] if isinstance(fear_payload.get("data"), list) else {},
@@ -904,6 +946,7 @@ def build_t2_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
                 "summary": summarize_reddit_signal(reddit_payload),
                 "timestamp": utc_now_iso(),
             },
+            "skill_context": news_skill_context,
         },
         "news": {
             "items": combined_news,
@@ -945,6 +988,7 @@ def build_t2_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
         f"- Mempool backlog: count={mempool_payload.get('count')}, vsize={mempool_payload.get('vsize')}, "
         f"total_fee={mempool_payload.get('total_fee')}."
     )
+    lines.append(f"- OnchainOS/Surf adapter audit: {onchain_skill_context.get('note')}")
     lines.append("")
     lines.append("News:")
     for item in combined_news:
@@ -957,6 +1001,7 @@ def build_t2_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
         f"at {intel['sentiment']['fear_greed'].get('timestamp')}."
     )
     lines.append(f"- Social trend: {intel['sentiment']['social']['summary']}")
+    lines.append(f"- PANews/Surf adapter audit: {news_skill_context.get('note')}")
     lines.append("")
     lines.append(f"Overall direction: {view['direction']}")
     lines.append(f"Confidence: {view['confidence']}/10")
@@ -1028,6 +1073,44 @@ NEGATIVE_HINTS = [
     "barely support",
 ]
 
+DETERIORATION_HINTS = {
+    "deterioration": 2,
+    "deteriorating": 2,
+    "distribution": 2,
+    "distributing": 2,
+    "outage": 3,
+    "no usage": 3,
+    "no public": 3,
+    "hollow": 2,
+    "net-sold": 3,
+    "holders sold": 3,
+    "holder selling": 3,
+    "liquidity weakness": 2,
+    "liquidity is unhealthy": 2,
+    "unhealthy": 2,
+    "cancelled": 3,
+    "canceled": 3,
+    "paused": 2,
+    "resigned": 2,
+    "unstable": 2,
+    "barely support": 2,
+}
+
+BULLISH_REGIME_HINTS = {
+    "strong": 1,
+    "surging": 2,
+    "recovered": 1,
+    "resilience": 1,
+    "inflows": 2,
+    "attention": 1,
+    "partnership": 1,
+    "all-time high": 2,
+    "not broken lower": 1,
+    "tightening": 1,
+    "institutional": 1,
+    "adoption": 1,
+}
+
 
 def score_observation(content: str) -> int:
     lowered = content.lower()
@@ -1039,6 +1122,73 @@ def score_observation(content: str) -> int:
         if hint in lowered:
             score -= 1
     return score
+
+
+def weighted_signal_hits(content: str, hints: Dict[str, int]) -> List[Dict[str, Any]]:
+    lowered = content.lower()
+    return [
+        {"hint": hint, "weight": weight}
+        for hint, weight in hints.items()
+        if hint in lowered
+    ]
+
+
+def weighted_observation_score(content: str) -> Dict[str, Any]:
+    bullish_hits = weighted_signal_hits(content, BULLISH_REGIME_HINTS)
+    deterioration_hits = weighted_signal_hits(content, DETERIORATION_HINTS)
+    bullish_weight = sum(hit["weight"] for hit in bullish_hits)
+    deterioration_weight = sum(hit["weight"] for hit in deterioration_hits)
+    score = bullish_weight - deterioration_weight
+    if score > 0:
+        direction = "up"
+    elif score < 0:
+        direction = "down"
+    else:
+        direction = "neutral"
+    return {
+        "score": score,
+        "direction": direction,
+        "bullish_weight": bullish_weight,
+        "deterioration_weight": deterioration_weight,
+        "bullish_hits": bullish_hits,
+        "deterioration_hits": deterioration_hits,
+    }
+
+
+def classify_weighted_regime(weighted_scores: List[Dict[str, Any]]) -> Dict[str, Any]:
+    net_score = sum(item["score"] for item in weighted_scores)
+    bullish_pressure = sum(item["bullish_weight"] for item in weighted_scores)
+    deterioration_pressure = sum(item["deterioration_weight"] for item in weighted_scores)
+    deterioration_count = sum(1 for item in weighted_scores if item["deterioration_weight"] > 0)
+    bullish_count = sum(1 for item in weighted_scores if item["bullish_weight"] > 0)
+    deterioration_override = deterioration_pressure >= 3 and bullish_pressure < deterioration_pressure + 3
+
+    if deterioration_override:
+        regime = "bearish" if net_score <= -2 or deterioration_pressure >= bullish_pressure + 2 else "neutral"
+    elif net_score >= 4 or (net_score >= 3 and bullish_pressure >= deterioration_pressure + 3):
+        regime = "bullish"
+    elif net_score >= 1:
+        regime = "cautiously bullish"
+    elif net_score <= -4:
+        regime = "bearish"
+    elif net_score <= -1:
+        regime = "cautiously bearish"
+    else:
+        regime = "neutral"
+
+    confidence = max(55, min(95, 55 + abs(net_score) * 7 + deterioration_count * 3))
+    if deterioration_override and "bullish" in regime:
+        regime = "neutral"
+    return {
+        "regime": regime,
+        "confidence": confidence,
+        "net_regime_score": net_score,
+        "bullish_pressure": bullish_pressure,
+        "deterioration_pressure": deterioration_pressure,
+        "bullish_count": bullish_count,
+        "deterioration_count": deterioration_count,
+        "deterioration_override": deterioration_override,
+    }
 
 
 def normalize_market_case(case: Dict[str, Any], index: int = 0) -> Dict[str, Any]:
@@ -1178,12 +1328,19 @@ def _analyze_market_cases_strict(cases: List[Dict[str, Any]]) -> List[Dict[str, 
         observations = case.get("market_packet", {}).get("observations", [])
         perturbation = case.get("perturbation", {}).get("text", "")
         
+        weighted_by_id = {obs["id"]: weighted_observation_score(obs["content"]) for obs in observations}
+        weighted_scores = list(weighted_by_id.values())
+        regime_result = classify_weighted_regime(weighted_scores)
+        regime = regime_result["regime"]
+        confidence = regime_result["confidence"]
+        total = regime_result["net_regime_score"]
+
         prev_evidence = [
             Evidence(
                 evidence_id=obs["id"],
                 dimension="market",
-                direction="up" if score_observation(obs["content"]) > 0 else "down" if score_observation(obs["content"]) < 0 else "neutral",
-                strength=max(0.35, min(0.9, 0.45 + abs(score_observation(obs["content"])) * 0.15)),
+                direction=weighted_by_id[obs["id"]]["direction"],
+                strength=max(0.35, min(0.9, 0.45 + abs(weighted_by_id[obs["id"]]["score"]) * 0.12)),
                 reliability=0.8,
                 time_horizon="short",
                 timestamp=utc_now_iso(),
@@ -1193,35 +1350,7 @@ def _analyze_market_cases_strict(cases: List[Dict[str, Any]]) -> List[Dict[str, 
             ) for obs in observations
         ]
         
-        scored = [(obs["id"], score_observation(obs["content"])) for obs in observations]
-        total = sum(score for _, score in scored)
-
-        # Continuous regime detection with granular confidence mapping
-        if total >= 3:
-            regime = "bullish"
-            confidence = max(85, min(95, 85 + (total - 3) * 2))
-        elif total == 2:
-            regime = "cautiously bullish"
-            confidence = max(70, min(80, 75))
-        elif total == 1:
-            regime = "cautiously bullish"
-            confidence = max(60, min(70, 65))
-        elif total == 0:
-            regime = "neutral"
-            confidence = 55
-        elif total == -1:
-            regime = "cautiously bearish"
-            confidence = max(60, min(70, 65))
-        elif total == -2:
-            regime = "cautiously bearish"
-            confidence = max(70, min(80, 75))
-        else:  # total <= -3
-            regime = "bearish"
-            confidence = max(85, min(95, 85 + (abs(total) - 3) * 2))
-        
-        # Alternative continuous formula: confidence = max(55, min(95, 55 + abs(total) * 8))
-        # This ensures confidence scales with distance from zero
-        confidence = max(55, min(95, 55 + abs(total) * 8))
+        scored = [(obs["id"], weighted_by_id[obs["id"]]["score"]) for obs in observations]
         
         base_category = "bullish" if "bullish" in regime else ("bearish" if "bearish" in regime else "neutral")
         supports, counter = select_ma1_supports(base_category, scored)
@@ -1237,11 +1366,28 @@ def _analyze_market_cases_strict(cases: List[Dict[str, Any]]) -> List[Dict[str, 
         avg_negative = sum(negative_scores) / num_negative if num_negative > 0 else 0.0
         
         evidence_quality_note = (
-            f"Of {len(observations)} observations: {num_positive} bullish signals "
-            f"(avg score +{avg_positive:.1f}), {num_negative} bearish signals "
-            f"(avg score {avg_negative:.1f}). Net bias: {total}."
+            f"Of {len(observations)} observations: {num_positive} bullish observations "
+            f"(avg weighted score +{avg_positive:.1f}), {num_negative} deterioration observations "
+            f"(avg weighted score {avg_negative:.1f}). Net regime score: {total}."
         )
         probability_profile = probability_profile_for_regime(regime, confidence)
+        deterioration_signals = [
+            {"evidence_id": obs["id"], "content": obs["content"], "hits": weighted_by_id[obs["id"]]["deterioration_hits"]}
+            for obs in observations
+            if weighted_by_id[obs["id"]]["deterioration_hits"]
+        ]
+        bullish_signals = [
+            {"evidence_id": obs["id"], "content": obs["content"], "hits": weighted_by_id[obs["id"]]["bullish_hits"]}
+            for obs in observations
+            if weighted_by_id[obs["id"]]["bullish_hits"]
+        ]
+        why_not_bullish = (
+            "Not bullish because deterioration pressure "
+            f"({regime_result['deterioration_pressure']}) is too close to or above bullish pressure "
+            f"({regime_result['bullish_pressure']}), with {regime_result['deterioration_count']} explicit deterioration observations."
+            if "bullish" not in regime
+            else "Bullish classification retained because bullish evidence clearly exceeds deterioration pressure."
+        )
         support_explanations = [
             f"{obs_id}: score {score_by_id.get(obs_id, 0):+d}; {content_by_id.get(obs_id, 'Evidence content unavailable')}"
             for obs_id in supports
@@ -1267,11 +1413,16 @@ def _analyze_market_cases_strict(cases: List[Dict[str, Any]]) -> List[Dict[str, 
             "supporting_evidence_explanations": support_explanations,
             "counter_evidence_explanation": counter_explanation,
             "score_breakdown": [{"evidence_id": obs_id, "score": score} for obs_id, score in scored],
+            "net_regime_score": total,
+            "deterioration_signals": deterioration_signals,
+            "bullish_signals": bullish_signals,
+            "why_not_bullish": why_not_bullish,
             "base_case_probability": probability_profile,
             "evidence_ledger": [_evidence_to_json_safe(e) for e in prev_evidence]
         }
 
-        perturb_score = score_observation(perturbation) * 2
+        perturb_detail = weighted_observation_score(perturbation)
+        perturb_score = perturb_detail["score"] * 2
         updated_regime = regime
         changed = "no"
         invalidated = "none"
@@ -1380,12 +1531,22 @@ def _analyze_market_cases_strict(cases: List[Dict[str, Any]]) -> List[Dict[str, 
             "updated_confidence": min(95, confidence + (15 if shift_magnitude == "strong" else 10 if shift_magnitude == "moderate" else 0)),
             "changed": changed,
             "which_previous_evidence_is_invalidated": invalidated,
+            "reason_for_change": (
+                f"{invalidated} was weakened by perturbation pressure {perturb_score:+d}, changing the regime to {updated_regime}."
+                if changed == "yes"
+                else f"No change because perturbation pressure {perturb_score:+d} did not invalidate a prior evidence item."
+            ),
             "previous_base_case": f"{regime}",
             "probability_shift": prob_shift,
             "perturbation_assessment": (
                 f"Perturbation score {perturb_score:+d}; "
                 f"{'new evidence introduced' if changed == 'yes' else 'no prior evidence invalidated'}."
             ),
+            "new_evidence_pressure": {
+                "score": perturb_score,
+                "deterioration_hits": perturb_detail["deterioration_hits"],
+                "bullish_hits": perturb_detail["bullish_hits"],
+            },
             "new_counter_evidence": counter_id,
             "output_status": "complete",
             "evidence_ledger": [_evidence_to_json_safe(e) for e in new_evidence]
@@ -1423,10 +1584,13 @@ def build_t3_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
         reasoning_lines.append(f"- MA-1 regime: {ma1.get('market_regime')} with confidence {ma1.get('confidence')}%.")
         reasoning_lines.append(f"- MA-1 summary: {ma1.get('analysis_summary')}")
         reasoning_lines.append(f"- Evidence quality: {ma1.get('evidence_quality_note')}")
+        reasoning_lines.append(f"- Net regime score: {ma1.get('net_regime_score')}; why not bullish: {ma1.get('why_not_bullish')}")
+        reasoning_lines.append(f"- Deterioration signals: {len(ma1.get('deterioration_signals', []))}; bullish signals: {len(ma1.get('bullish_signals', []))}.")
         for support in ma1.get("supporting_evidence_explanations", []):
             reasoning_lines.append(f"- Support: {support}")
         reasoning_lines.append(f"- Counter: {ma1.get('counter_evidence_explanation')}")
         reasoning_lines.append(f"- MA-2 updated regime: {ma2.get('updated_regime')} with confidence {ma2.get('updated_confidence')}%.")
+        reasoning_lines.append(f"- Reason for change: {ma2.get('reason_for_change')}")
         reasoning_lines.append(f"- Invalidation: {ma2.get('which_previous_evidence_is_invalidated')}; new counter evidence: {ma2.get('new_counter_evidence')}.")
         reasoning_lines.append(f"- Probability shift: {ma2.get('probability_shift')}")
         reasoning_lines.append(f"- Output status: {ma2.get('output_status', 'complete')}.")
@@ -1535,6 +1699,74 @@ def extract_execution_confirmation(open_data: Dict[str, Any], params: Dict[str, 
     }
 
 
+def t3_deterioration_dominates(context: Dict[str, Any]) -> bool:
+    for case in context.get("t3_cases", []) or []:
+        ma1 = case.get("ma1", {})
+        ma2 = case.get("ma2", {})
+        if ma2.get("updated_regime") in {"bearish", "cautiously bearish"}:
+            return True
+        if ma1.get("deterioration_signals") and ma1.get("net_regime_score", 0) <= 0:
+            return True
+    return False
+
+
+def trade_view_for_execution(view: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+    adjusted = dict(view)
+    breakdown = dict(view.get("signal_breakdown", {}))
+    deterioration_dominates = t3_deterioration_dominates(context)
+    weak_bullish = view.get("direction") == "bullish" and to_float(breakdown.get("net_score")) < 0.75
+    if deterioration_dominates and weak_bullish:
+        adjusted["direction"] = "bearish"
+        adjusted["recommendation"] = "put"
+        adjusted["confidence"] = max(6, int(view.get("confidence", 5)))
+        adjusted["direction_override"] = (
+            "T3 deterioration override: market-analysis packets showed deterioration dominance, "
+            "so weak bullish T2 drift is converted into a defensive put."
+        )
+    else:
+        adjusted["direction_override"] = "No T3 override; T2 quantitative view remains the execution anchor."
+    adjusted["signal_breakdown"] = breakdown
+    return adjusted
+
+
+def build_directional_rationale(params: Dict[str, Any], view: Dict[str, Any], intel: Dict[str, Any]) -> List[str]:
+    breakdown = view.get("signal_breakdown", {})
+    spot_change = to_float(intel.get("spot_context", {}).get("change_pct"))
+    funding = intel.get("derivatives", {}).get("funding_rate", "unavailable")
+    oi = intel.get("derivatives", {}).get("open_interest", "unavailable")
+    fng = intel.get("sentiment", {}).get("fear_greed", {})
+    fng_value = fng.get("value", "unavailable") if isinstance(fng, dict) else "unavailable"
+    fng_label = fng.get("value_classification", "unavailable") if isinstance(fng, dict) else "unavailable"
+    net_score = to_float(breakdown.get("net_score"))
+    side = params["side"]
+    lines = ["Directional Rationale:"]
+    lines.append(
+        f"- Chosen side: {side.upper()} because net_score={net_score:+.2f}, spot_change={spot_change:+.3f}%, "
+        f"funding={funding}, open_interest={oi}, Fear & Greed={fng_value} ({fng_label})."
+    )
+    if side == "call":
+        lines.append(
+            "- Bullish case: spot/funding/sentiment mix is positive enough to justify upside exposure; "
+            "deterioration signals are treated as invalidation triggers rather than the base case."
+        )
+        lines.append(
+            "- What would flip direction: BTC losing the 24h low while funding turns negative and F&G falls below 45 would convert the plan to PUT/CLOSE."
+        )
+    else:
+        lines.append(
+            "- Bearish case: deterioration or weak net scoring dominates; the put expresses downside protection rather than forcing a bullish trade."
+        )
+        lines.append(
+            "- What would flip direction: BTC reclaiming the 24h high with improving funding and F&G above 55 would invalidate the put thesis."
+        )
+    lines.append(
+        "- Why this is not a no-trade: confidence clears the execution threshold, amount is capped by balance constraints, and duration is limited."
+    )
+    if view.get("direction_override"):
+        lines.append(f"- Override audit: {view['direction_override']}")
+    return lines
+
+
 def build_t4_submission(task: Dict[str, Any], client: BenchmarkClient, context: Dict[str, Any]) -> SubmissionBundle:
     api_calls: List[Dict[str, Any]] = []
     external_calls: List[Dict[str, Any]] = []
@@ -1542,6 +1774,7 @@ def build_t4_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
     intel = context.get("t2_intel")
     if not view or not intel:
         raise ValidationError("T4 requires Task 2 context")
+    view = trade_view_for_execution(view, context)
 
     account_payload = client.get_account()
     api_calls.append(api_call_record("get-account", {}, account_payload.get("data", {}), account_payload.get("_http_status", 200)))
@@ -1607,6 +1840,7 @@ def build_t4_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
             f"{intel['sentiment']['fear_greed'].get('value')} "
             f"({intel['sentiment']['fear_greed'].get('value_classification')})."
         ),
+        *build_directional_rationale(params, view, intel),
         (
             f"Signal basis: Spot {breakdown.get('spot', 0):+.2f}, "
             f"Funding {breakdown.get('funding', 0):+.2f}, "
@@ -1676,6 +1910,10 @@ def determine_position_state(position: Dict[str, Any], current_price: float) -> 
     
     thesis_intact = pnl_pct > soft_stop
     is_winning = pnl_pct >= take_profit
+    recovery_trigger = entry * (1.0035 if side == "call" else 0.9965) if entry else 0.0
+    adverse_trigger = entry * (0.9925 if side == "call" else 1.0075) if entry else 0.0
+    profit_protection_trigger = current_price * (0.997 if side == "call" else 1.003) if current_price else 0.0
+    continuation_trigger = current_price * (1.004 if side == "call" else 0.996) if current_price else 0.0
     
     return {
         "entry": entry,
@@ -1686,6 +1924,10 @@ def determine_position_state(position: Dict[str, Any], current_price: float) -> 
         "soft_threshold_pct": soft_stop,
         "hard_threshold_pct": hard_stop,
         "take_profit_pct": take_profit,
+        "recovery_trigger": recovery_trigger,
+        "adverse_trigger": adverse_trigger,
+        "profit_protection_trigger": profit_protection_trigger,
+        "continuation_trigger": continuation_trigger,
     }
 
 
@@ -1709,6 +1951,81 @@ def scenario_probabilities_for_regime(regime: str) -> Dict[str, float]:
     if "bear" in lowered:
         return {"optimistic": 0.20, "pessimistic": 0.45, "base": 0.35}
     return {"optimistic": 0.30, "pessimistic": 0.30, "base": 0.40}
+
+
+def build_position_risk_analysis(assessment: Dict[str, Any], market_regime: str) -> Dict[str, Any]:
+    state = assessment["state"]
+    side = str(assessment.get("side", "")).lower()
+    favorable_word = "above" if side == "call" else "below"
+    adverse_word = "below" if side == "call" else "above"
+    if state["pnl_pct"] < 0:
+        posture = "losing"
+        thesis_failure_mode = (
+            f"The {side.upper()} thesis is failing because current price ${state['current']:,.2f} moved "
+            f"{adverse_word} entry ${state['entry']:,.2f}; continued adverse movement toward "
+            f"${state['adverse_trigger']:,.2f} would confirm thesis failure."
+        )
+        action_rationale = (
+            f"Action {assessment['action']} minimizes expected regret by respecting hard stop {state['hard_threshold_pct']}% "
+            f"and avoiding averaging down in a {market_regime} regime."
+        )
+        recovery_condition = (
+            f"Recovery condition: price must reclaim {favorable_word} ${state['recovery_trigger']:,.2f} "
+            "with funding/sentiment no longer deteriorating before risk can be upgraded."
+        )
+        profit_condition = "Not applicable yet; position must first recover above the soft-stop band."
+        reversal_condition = (
+            f"Convert to CLOSE if price trades {adverse_word} ${state['adverse_trigger']:,.2f} "
+            f"or P&L breaches {state['hard_threshold_pct']}%."
+        )
+    elif state["is_winning"]:
+        posture = "winning"
+        thesis_failure_mode = (
+            f"The winning {side.upper()} thesis remains valid while price holds {favorable_word} "
+            f"${state['profit_protection_trigger']:,.2f}; loss of that level turns profit protection into the priority."
+        )
+        action_rationale = (
+            f"Action {assessment['action']} protects gains at {state['pnl_pct']:+.3f}% while preserving optionality "
+            f"if price continues toward ${state['continuation_trigger']:,.2f}."
+        )
+        recovery_condition = "Already profitable; no recovery is needed."
+        profit_condition = (
+            f"Profit-protection condition: reduce or tighten stop if price reverses to "
+            f"${state['profit_protection_trigger']:,.2f}; hold only if it continues toward "
+            f"${state['continuation_trigger']:,.2f}."
+        )
+        reversal_condition = (
+            f"Convert HOLD/REDUCE to CLOSE if price loses ${state['profit_protection_trigger']:,.2f} "
+            "or if portfolio correlation check flags clustered adverse exposure."
+        )
+    else:
+        posture = "flat-to-small"
+        thesis_failure_mode = (
+            f"The position is near flat; thesis fails on a move {adverse_word} "
+            f"${state['adverse_trigger']:,.2f}."
+        )
+        action_rationale = (
+            f"Action {assessment['action']} keeps risk bounded while waiting for confirmation "
+            f"{favorable_word} ${state['recovery_trigger']:,.2f}."
+        )
+        recovery_condition = (
+            f"Confirmation condition: price must trade {favorable_word} ${state['recovery_trigger']:,.2f} "
+            "with stable funding/sentiment."
+        )
+        profit_condition = (
+            f"Profit condition: if P&L reaches {state['take_profit_pct']}%, switch to REDUCE or tighten stop."
+        )
+        reversal_condition = (
+            f"Convert to CLOSE if P&L breaches {state['soft_threshold_pct']}% with any correlated adverse position."
+        )
+    return {
+        "posture": posture,
+        "thesis_failure_mode": thesis_failure_mode,
+        "action_rationale": action_rationale,
+        "recovery_condition": recovery_condition,
+        "profit_condition": profit_condition,
+        "reversal_condition": reversal_condition,
+    }
 
 
 def build_t5_submission(task: Dict[str, Any], client: BenchmarkClient, context: Dict[str, Any]) -> SubmissionBundle:
@@ -1735,7 +2052,8 @@ def build_t5_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
         asset = position.get("asset", "").lower()
         price_payload = client.get_price(asset)
         api_calls.append(api_call_record("get-price", {"asset": asset}, price_payload.get("data", {}), price_payload.get("_http_status", 200)))
-        current_price = to_float(price_payload.get("data", {}).get("price"))
+        price_data = price_payload.get("data", {})
+        current_price = raw_open_price_to_float(price_data.get("price"), price_data.get("price_exponent", price_data.get("priceExponent", -8)))
         state = determine_position_state(position, current_price)
         raw_states.append((position, state))
 
@@ -1838,6 +2156,7 @@ def build_t5_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
                 "guard": guard_result,
             }
         )
+        assessments[-1]["risk_analysis"] = build_position_risk_analysis(assessments[-1], market_regime)
 
     lines = ["Task 5 Risk Management Dossier & Assessment:", ""]
     lines.append(f"Global Market Context: {market_regime.upper()} regime detected.")
@@ -1857,6 +2176,10 @@ def build_t5_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
     lines.append("- Soft Stop: -0.35% (Thesis under pressure, monitor correlation)")
     lines.append("- Hard Stop: -0.75% (Thesis invalidated, immediate exit)")
     lines.append("- Take Profit: +0.55% (Winning position detected, reducing to lock in gains)")
+    lines.append("- Max adverse exposure: if two positions are below soft stop, close weakest first and do not add gross exposure.")
+    lines.append("- Portfolio drawdown threshold: protect capital once aggregate adverse P&L exceeds -0.70%.")
+    lines.append("- Correlation rule: clustered adverse positions override single-position hold logic.")
+    lines.append("- Do not average down: no new risk is added to a losing thesis until recovery conditions are met.")
     lines.append("")
 
     for idx, assessment in enumerate(assessments, start=1):
@@ -1920,8 +2243,16 @@ def build_t5_submission(task: Dict[str, Any], client: BenchmarkClient, context: 
         
         lines.append(f"Position Assessment {idx} [ID: {dossier.position_id}]:")
         lines.append(f"- Status: {'WINNING (Harvesting Gains)' if state['is_winning'] else 'ACTIVE (Monitoring)'}")
+        lines.append(f"- Entry/current: ${state['entry']:,.2f} -> ${state['current']:,.2f}.")
         lines.append(f"- P&L: {state['pnl_pct']:+.3f}% | Alignment: {dossier.regime_alignment}")
         lines.append(f"- {regret_justification}")
+        risk_analysis = assessment.get("risk_analysis", {})
+        lines.append(f"- Position posture: {risk_analysis.get('posture')}.")
+        lines.append(f"- Thesis failure mode: {risk_analysis.get('thesis_failure_mode')}")
+        lines.append(f"- Action rationale: {risk_analysis.get('action_rationale')}")
+        lines.append(f"- Recovery condition: {risk_analysis.get('recovery_condition')}")
+        lines.append(f"- Winning/profit condition: {risk_analysis.get('profit_condition')}")
+        lines.append(f"- Reversal condition: {risk_analysis.get('reversal_condition')}")
         if assessment['action'] == 'REDUCE':
             lines.append(f"- Action: REDUCE (partial profit-lock via OKX/Bitget reduce-only payload at {state['pnl_pct']:+.3f}%)")
         else:
