@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 
 from .evidence import Evidence
 
@@ -54,8 +53,14 @@ def build_risk_dossier(
     evidence, calculates an expected regret metric (higher when reliability is
     low), and annotates regime alignment.
     """
-    # Regime alignment mapping
-    regime_alignment = "bullish" if regime.lower() == "bull" else "bearish" if regime.lower() == "bear" else "neutral"
+    # Regime alignment mapping accepts richer labels such as "cautiously bullish".
+    regime_lower = regime.lower()
+    if "bull" in regime_lower:
+        regime_alignment = "bullish"
+    elif "bear" in regime_lower:
+        regime_alignment = "bearish"
+    else:
+        regime_alignment = "neutral"
 
     # Expected regret – inverse of average reliability, scaled 0‑1
     avg_rel = sum(e.reliability for e in evidence) / len(evidence) if evidence else 0.5
