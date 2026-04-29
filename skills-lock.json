@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "manic-trading-benchmark-skill": {
+      "source": "Manic-Trade/manic-trading-benchmark-skill",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "cd14e7af78721c7e6457fe7d96f535cb7eb997d0f23fc0bf650a783192605284"
+    }
+  }
+}
